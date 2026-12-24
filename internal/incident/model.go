@@ -119,13 +119,26 @@ type State struct {
 	Incidents   map[int]*Incident `json:"incidents"`
 	Silences    []*Silence        `json:"silences"`
 	Maintenance *Maintenance      `json:"maintenance,omitempty"`
-	Spent       Spent             `json:"spent,omitzero"`
+	Spent       Spent             `json:"spent,omitzero"` // today
+	SpentBefore []Spent           `json:"spent_before,omitempty"`
+	AIPaused    bool              `json:"ai_paused,omitempty"`
+	History     []Past            `json:"history,omitempty"` // oldest first
+	Since       time.Time         `json:"since,omitzero"`    // when the records of History and SpentBefore start
 }
 
 // Spent is what the AI cost on one day.
 type Spent struct {
-	Day string  `json:"day"` // in UTC
-	USD float64 `json:"usd"`
+	Day       string  `json:"day"` // in UTC
+	USD       float64 `json:"usd"`
+	Summaries int     `json:"summaries,omitempty"`
+	Questions int     `json:"questions,omitempty"`
+}
+
+// Add adds what was spent on another day.
+func (s *Spent) Add(other Spent) {
+	s.USD += other.USD
+	s.Summaries += other.Summaries
+	s.Questions += other.Questions
 }
 
 // NewState returns an empty state.

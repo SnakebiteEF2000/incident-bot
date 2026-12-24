@@ -64,7 +64,7 @@ Copy [`examples/config.yaml`](examples/config.yaml) to `config.yaml` and fill in
 docker run -d --name incident-bot -p 8080:8080 \
   -e CONFIG=/config.yaml -e DISCORD_TOKEN -e API_TOKEN \
   -v "$PWD/config.yaml:/config.yaml:ro" -v incident-bot:/data \
-  ghcr.io/snakebiteef2000/incident-bot:0.3.0
+  ghcr.io/snakebiteef2000/incident-bot:0.4.0
 ```
 
 `API_TOKEN` is any long random string (`openssl rand -hex 32`). Alertmanager and your scripts must send it.
@@ -92,8 +92,18 @@ Add one webhook receiver per area; the area is the last part of the URL: `http:/
 | `/unsilence [silence]` | Lists the silences made with the bot, or removes one. |
 | `/maintenance start length [reason]` | Silences all warnings. Critical alerts still arrive. |
 | `/maintenance end` | Ends it early. |
+| `/history [days]` | Past incidents of the last 7 or 30 days: how many, how long, and which alerts are the most frequent. |
+| `/status` | Your own checks at a glance: 🟢, 🔴, or ⚪ without data. Needs a `status` section in the configuration. |
 
-With the AI turned on, the **Ask** button or a mention of the bot in the thread gets you an answer.
+With the [AI](#ai) turned on, also:
+
+| In Discord | What it does |
+|---|---|
+| **Ask**, `/ask question`, or a mention of the bot | Gets you an answer. In the thread of an incident, it is about that incident. |
+| `/cost` | What the AI cost today and in the last 7 and 30 days, and what is left today. |
+| `/ai off`, `/ai on` | Turns the automatic summaries off and on. Questions are still answered. |
+
+`/status`, `/history` and `/cost` don't use the AI, so they are free. History and costs are kept for 30 days.
 
 From a script, for example around an upgrade:
 
@@ -118,7 +128,8 @@ a short summary to the message. When the incident ends, the summary is written a
   password or token, but it can't recognise every secret. Claude Opus 5.6 needs Anthropic's 30-day data retention.
 - **Cost:** `daily_limit_usd` is checked before every request, so a day can go over by one request at most. The bot
   counts with list prices; for a different `model`, set `prices`. An incident gets three summaries at most, and one that
-  ends within two minutes gets none. `incident_bot_ai_cost_usd_total` shows what was spent.
+  ends within two minutes gets none. `/cost` and `incident_bot_ai_cost_usd_total` show what was spent.
+- **Traceable:** the bot's log has every query that Claude ran.
 - **If it fails** or the limit is reached, incidents work as always, only without a summary.
 
 ## Good to know
@@ -157,6 +168,7 @@ docker build -t incident-bot .
 | `internal/bot` | Everything the bot can do; guards the state. |
 | `internal/discord` | Messages, threads, buttons and slash commands. |
 | `internal/ai` | Claude, and the lookups it may do. |
+| `internal/metrics` | The values for `/status`. |
 | `internal/web` | Webhook, maintenance API, metrics. |
 | `internal/alertmanager`, `internal/store`, `internal/config` | Alertmanager's API, the state file or ConfigMap, the configuration. |
 

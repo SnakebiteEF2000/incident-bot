@@ -22,6 +22,7 @@ import (
 	"github.com/SnakebiteEF2000/incident-bot/internal/config"
 	"github.com/SnakebiteEF2000/incident-bot/internal/discord"
 	"github.com/SnakebiteEF2000/incident-bot/internal/incident"
+	"github.com/SnakebiteEF2000/incident-bot/internal/metrics"
 	"github.com/SnakebiteEF2000/incident-bot/internal/store"
 	"github.com/SnakebiteEF2000/incident-bot/internal/web"
 )
@@ -89,6 +90,9 @@ func run() error {
 		return err
 	}
 	b := bot.New(c, state, storage, alertmanager.New(c.Alertmanager.URL), connection)
+	if len(c.Status.Checks) > 0 {
+		b.UseMetrics(metrics.New(c.Status.MetricsURL))
+	}
 	if c.AI.DailyLimitUSD > 0 {
 		key, err := config.Secret("ANTHROPIC_API_KEY")
 		if err != nil {

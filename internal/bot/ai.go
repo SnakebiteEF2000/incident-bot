@@ -63,7 +63,7 @@ func (b *Bot) Ask(ctx context.Context, incidentID int, question string) (string,
 	prompt := b.prompt(task, incidentID) + "\n\nQuestion: " + question
 	b.mu.Unlock()
 
-	answer, err := b.think(ctx, prompt)
+	answer, err := b.think(ctx, "question", incidentID, prompt)
 	if errors.Is(err, ai.ErrBudget) {
 		return "", userErrorf("The daily AI limit of %.2f USD is reached. It starts again at midnight UTC.", b.config.AI.DailyLimitUSD)
 	}
@@ -86,7 +86,7 @@ func (b *Bot) summarize(ctx context.Context) {
 		if id == 0 {
 			return
 		}
-		answer, err := b.think(ctx, prompt)
+		answer, err := b.think(ctx, "summary", id, prompt)
 		b.mu.Lock()
 		switch inc := b.state.Incidents[id]; {
 		case errors.Is(err, ai.ErrBudget):
@@ -109,7 +109,7 @@ func (b *Bot) nextSummary() (id int, prompt string) {
 	defer b.mu.Unlock()
 	for _, inc := range b.engine.DueSummaries(b.now()) {
 		inc.SummaryDue = time.Time{} // one try: an incident without a summary is still an incident
-		if inc.Summaries == maxSummaries {
+		if b.state.AIPaused || inc.Summaries == maxSummaries {
 			continue
 		}
 		inc.Summaries++
@@ -123,19 +123,29 @@ func (b *Bot) nextSummary() (id int, prompt string) {
 }
 
 // think asks one question at a time, so that the daily limit holds.
-func (b *Bot) think(ctx context.Context, prompt string) (string, error) {
+func (b *Bot) think(ctx context.Context, kind string, incidentID int, prompt string) (string, error) {
 	b.thinking.Lock()
 	defer b.thinking.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, aiTimeout)
 	defer cancel()
 
+	log := slog.With("kind", kind, "incident", incidentID)
+	log.Info("asking Claude")
 	answer, cost, err := b.analyst.Ask(ctx, prompt, b.config.AI.DailyLimitUSD-b.spentToday())
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.state.Spent.USD += cost
+	spent := incident.Spent{USD: cost}
+	switch {
+	case err != nil: // costs money, but is no answer
+	case kind == "summary":
+		spent.Summaries++
+	default:
+		spent.Questions++
+	}
+	b.state.Spent.Add(spent)
 	b.spentTotal += cost
-	slog.Info("asked Claude", "cost_usd", fmt.Sprintf("%.4f", cost), "today_usd", fmt.Sprintf("%.4f", b.state.Spent.USD), "ok", err == nil)
+	log.Info("asked Claude", "cost_usd", fmt.Sprintf("%.4f", cost), "today_usd", fmt.Sprintf("%.4f", b.state.Spent.USD), "ok", err == nil)
 	// A shutdown must not lose what was spent.
 	if saveErr := b.save(context.WithoutCancel(ctx)); saveErr != nil {
 		b.failed("store", saveErr)
@@ -146,9 +156,7 @@ func (b *Bot) think(ctx context.Context, prompt string) (string, error) {
 func (b *Bot) spentToday() float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if today := b.now().UTC().Format(time.DateOnly); b.state.Spent.Day != today {
-		b.state.Spent = incident.Spent{Day: today}
-	}
+	b.startDay()
 	return b.state.Spent.USD
 }
 

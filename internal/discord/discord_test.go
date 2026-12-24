@@ -22,6 +22,7 @@ import (
 
 	"github.com/SnakebiteEF2000/incident-bot/internal/alertmanager"
 	core "github.com/SnakebiteEF2000/incident-bot/internal/bot"
+	"github.com/SnakebiteEF2000/incident-bot/internal/config"
 	"github.com/SnakebiteEF2000/incident-bot/internal/incident"
 	"github.com/SnakebiteEF2000/incident-bot/internal/store"
 	"github.com/SnakebiteEF2000/incident-bot/internal/testutil"
@@ -284,11 +285,16 @@ func TestButtonsOnlyForTheAllowedUserInTheRightServer(t *testing.T) {
 }
 
 func TestCommandsAreValidForDiscord(t *testing.T) {
-	encoded, err := json.Marshal(commands())
+	c := testutil.Config(t)
+	if n := len(commands(c)); n != 5 {
+		t.Errorf("%d commands without AI and checks", n)
+	}
+	c.AI.DailyLimitUSD, c.Status.Checks = 1, []config.Check{{}}
+	encoded, err := json.Marshal(commands(c))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"incidents", "silence", "unsilence", "maintenance", "start", "end"} {
+	for _, name := range []string{"incidents", "silence", "unsilence", "maintenance", "start", "end", "history", "status", "ask", "cost", "ai", "on", "off"} {
 		if !strings.Contains(string(encoded), `"name":"`+name+`"`) {
 			t.Errorf("%s is missing", name)
 		}
@@ -356,5 +362,116 @@ func TestQuestionDialogIsValidForDiscord(t *testing.T) {
 	}
 	if id, action, ok := parseButtonID(m.CustomID); !ok || id != 123456 || action != core.AskAI {
 		t.Errorf("%s", m.CustomID)
+	}
+}
+
+// command delivers a slash command as Discord would, and returns the answer and whether only the user sees it.
+func command(t *testing.T, d *Discord, s *server, channel, data string) (answer string, private bool) {
+	t.Helper()
+	raw := fmt.Sprintf(`{"id": "1", "application_id": "99", "type": 2, "token": "tok", "version": 1, "guild_id": "1",
+		"channel": {"id": %q, "type": 0}, "member": {"user": {"id": "42", "username": "u"}, "nick": "Me", "permissions": "0"},
+		"data": {"id": "5", "type": 1, %s}}`, channel, data)
+	parsed, err := discord.UnmarshalInteraction([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan bool, 1)
+	d.onCommand(&events.ApplicationCommandInteractionCreate{
+		GenericEvent:                  events.NewGenericEvent(d.client, 0, 0),
+		ApplicationCommandInteraction: parsed.(discord.ApplicationCommandInteraction),
+		Respond: func(_ discord.InteractionResponseType, data discord.InteractionResponseData, _ ...rest.RequestOpt) error {
+			m, _ := data.(discord.MessageCreate)
+			first <- m.Flags.Has(discord.MessageFlagEphemeral)
+			return nil
+		},
+	})
+	private = <-first
+	for range 200 {
+		for _, c := range s.take() {
+			if strings.HasPrefix(c.path, "PATCH /webhooks/99/tok/") {
+				return content(t, c), private
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no answer")
+	return "", false
+}
+
+func TestCommands(t *testing.T) {
+	d, s := setup(t)
+	c := testutil.Config(t)
+	c.AI.DailyLimitUSD = 1
+	d.core = core.New(c, incident.NewState(), store.File(t.TempDir()+"/state.json"), alertmanager.New("http://127.0.0.1:1"), d)
+	d.core.UseAI(fakeAnalyst{make(chan string, 9)})
+	if err := d.core.Receive(t.Context(), "network", []*incident.Alert{testutil.Alert("LinkDown", "critical", time.Now())}, nil); err != nil {
+		t.Fatal(err)
+	}
+	question := `"name": "ask", "options": [{"name": "question", "type": 3, "value": "why?"}]`
+	for _, test := range []struct {
+		channel, data, want string
+		private             bool
+	}{
+		{"2", `"name": "history"`, "**Last 7 days:** 1 incident, 1 critical, 1 still open", true},
+		{"2", `"name": "history", "options": [{"name": "days", "type": 4, "value": 30}]`, "**Last 30 days:** 1 incident", true},
+		{"2", `"name": "status"`, "🔴 1 open incident, 1 critical", true},
+		{"2", question, "❓ **Me:** why?\n🤖 see https://example.com", false},
+		{"8", question, "❓ **Me:** why?", true},
+		{"2", `"name": "cost"`, "**Today:** 0.20 USD for 0 summaries and 2 questions, 10.0 cents each\n0.80 of 1.00 USD left", true},
+		{"2", `"name": "ai", "options": [{"name": "off", "type": 1}]`, "Automatic summaries are off", true},
+		{"2", `"name": "cost"`, "**Today:** 0.20 USD", true},
+		{"2", `"name": "ai", "options": [{"name": "on", "type": 1}]`, "Automatic summaries are on", true},
+	} {
+		got, private := command(t, d, s, test.channel, test.data)
+		if !strings.HasPrefix(got, test.want) || private != test.private {
+			t.Errorf("%s: %q, private %t", test.data, got, private)
+		}
+	}
+}
+
+func TestReports(t *testing.T) {
+	d, _ := setup(t)
+	now := time.Unix(1_800_000_000, 0)
+	past := func(id int, title string, critical bool, hoursAgo, minutes int, alerts ...string) incident.Past {
+		opened := now.Add(-time.Duration(hoursAgo) * time.Hour)
+		p := incident.Past{ID: id, Title: title, Critical: critical, OpenedAt: opened, Alerts: alerts, MessageID: uint64(id)} //nolint:gosec // small
+		if minutes > 0 {
+			p.ResolvedAt = opened.Add(time.Duration(minutes) * time.Minute)
+		}
+		return p
+	}
+	got := d.historyText(core.History{Incidents: []incident.Past{
+		past(3, "Disk full", false, 1, 0, "Disk"), past(2, "Link down", true, 30, 90, "Link", "Ping"), past(1, "Ping loss", false, 40, 30, "Ping"),
+	}, RecordedSince: now.Add(-48 * time.Hour)}, 7*day, now)
+	want := "**Last 7 days:** 3 incidents, 1 critical, 1 still open\n" +
+		"They lasted 1 h on average, the longest 1 h 30 min ([#2](https://discord.com/channels/1/2/2))\n" +
+		"Recorded since <t:1799827200:D>\n\n" +
+		"**Most frequent alerts**\n`Ping` in 2 incidents\n`Disk` in 1 incident\n`Link` in 1 incident\n\n" +
+		"**Latest**\n🟠 [#3](https://discord.com/channels/1/2/3) Disk full · <t:1799996400:R>, still open\n" +
+		"🔴 [#2](https://discord.com/channels/1/2/2) Link down · <t:1799892000:R>, lasted 1 h 30 min\n" +
+		"🟠 [#1](https://discord.com/channels/1/2/1) Ping loss · <t:1799856000:R>, lasted 30 min"
+	if got != want {
+		t.Errorf("%s", got)
+	}
+	if got := d.historyText(core.History{RecordedSince: now.AddDate(-1, 0, 0)}, 7*day, now); got != "**Last 7 days:** 0 incidents, 0 critical, 0 still open" {
+		t.Errorf("%s", got)
+	}
+
+	got = statusText(core.Status{Checks: []core.CheckResult{
+		{Name: "Internet", State: core.CheckOK, Text: "fine"}, {Name: "Nodes", State: core.CheckBad, Text: "2 of 3"}, {Name: "NAS", Text: "no data"},
+	}, Warning: 2, Silences: 1, MaintenanceUntil: now})
+	want = "🟢 **Internet:** fine\n🔴 **Nodes:** 2 of 3\n⚪ **NAS:** no data\n\n🟠 2 open incidents\n🔕 1 silence\n🛠️ Maintenance until <t:1800000000:t>"
+	if got != want {
+		t.Errorf("%s", got)
+	}
+
+	got = costText(core.Costs{LimitUSD: 1, Today: incident.Spent{USD: 1.04, Summaries: 1}, Resets: now, RecordedSince: now.AddDate(-1, 0, 0), KeyExpires: now.Add(3 * day), Paused: true})
+	for _, part := range []string{"for 1 summary and 0 questions, 104.0 cents each\n0.00 of 1.00 USD left", "⏸️", "⚠️ The API key expires on"} {
+		if !strings.Contains(got, part) {
+			t.Errorf("%q is missing in %s", part, got)
+		}
+	}
+	if strings.Contains(got, "Recorded") {
+		t.Errorf("%s", got)
 	}
 }

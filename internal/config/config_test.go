@@ -68,3 +68,25 @@ func TestSecret(t *testing.T) {
 		t.Error("a missing file is not an error")
 	}
 }
+
+func TestStatusChecks(t *testing.T) {
+	base := `
+discord: {guild_id: 1, channel_id: 2, allowed_users: [42]}
+alertmanager: {url: "http://a"}
+`
+	c, err := Parse(strings.NewReader(base + `
+ai: {metrics_url: "http://m", key_expires: 2027-01-23}
+status: {checks: [{name: Nodes, query: up, min: 0, text: "{value} up"}]}`))
+	if err != nil || c.Status.MetricsURL != "http://m" || *c.Status.Checks[0].Min != 0 || c.Status.Checks[0].Max != nil || c.AI.KeyExpires.Day() != 23 {
+		t.Errorf("%+v, %v", c, err)
+	}
+	for _, bad := range []string{
+		`status: {checks: [{name: Nodes, query: up, min: 1, text: x}]}`,                  // no URL
+		`status: {metrics_url: "http://m", checks: [{name: Nodes, query: up, text: x}]}`, // always good
+		`status: {metrics_url: "http://m", checks: [{name: Nodes, query: up, min: 1}]}`,  // says nothing
+	} {
+		if _, err := Parse(strings.NewReader(base + bad)); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}

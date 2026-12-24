@@ -100,6 +100,7 @@ type Bot struct {
 	publisher Publisher
 	now       func() time.Time
 	wake      chan struct{}
+	metrics   Metrics    // nil: no status checks
 	analyst   Analyst    // nil: no AI
 	thinking  sync.Mutex // held while the AI works
 
@@ -115,6 +116,9 @@ type Bot struct {
 
 // New returns a bot that continues from this state.
 func New(c *config.Config, state *incident.State, store Store, am Alertmanager, p Publisher) *Bot {
+	if state.Since.IsZero() {
+		state.Since = time.Now()
+	}
 	return &Bot{
 		config: c, state: state, engine: incident.NewEngine(c, state), store: store, am: am, publisher: p,
 		now: time.Now, wake: make(chan struct{}, 1), errors: map[string]int{}, asked: map[int][]exchange{},

@@ -196,9 +196,7 @@ func (e *Engine) Tick(now time.Time, known map[string]bool) {
 			inc.Ping = inc.Critical()
 		}
 	}
-	maps.DeleteFunc(e.state.Incidents, func(_ int, inc *Incident) bool {
-		return !inc.Open() && !inc.Dirty && now.Sub(inc.ResolvedAt) > keepResolved
-	})
+	e.forget(now)
 }
 
 // endMissing resolves alerts that Alertmanager no longer has: it sends no "resolved" for silenced ones.

@@ -30,12 +30,15 @@ type Discord struct {
 	users   []snowflake.ID
 	core    *core.Bot
 	closed  chan error
+
+	commands []discord.ApplicationCommandCreate
 }
 
 // New prepares the connection; Open starts it.
 func New(token string, c *config.Config, options ...bot.ConfigOpt) (*Discord, error) {
 	d := &Discord{
 		guild: snowflake.ID(c.Discord.GuildID), channel: snowflake.ID(c.Discord.ChannelID), closed: make(chan error, 1),
+		commands: commands(c),
 	}
 	for _, user := range c.Discord.AllowedUsers {
 		d.users = append(d.users, snowflake.ID(user))
@@ -70,7 +73,7 @@ func intents(c *config.Config) gateway.Intents {
 // Open registers the slash commands and connects. Buttons and commands act on b.
 func (d *Discord) Open(ctx context.Context, b *core.Bot) error {
 	d.core = b
-	if _, err := d.client.Rest.SetGuildCommands(d.client.ApplicationID, d.guild, commands(), rest.WithCtx(ctx)); err != nil {
+	if _, err := d.client.Rest.SetGuildCommands(d.client.ApplicationID, d.guild, d.commands, rest.WithCtx(ctx)); err != nil {
 		return fmt.Errorf("registering the slash commands: %w", err)
 	}
 	return d.client.OpenGateway(ctx)

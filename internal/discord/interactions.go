@@ -68,12 +68,13 @@ func components(u core.Update) []discord.LayoutComponent {
 	return []discord.LayoutComponent{discord.NewActionRow(row...)}
 }
 
-func commands() []discord.ApplicationCommandCreate {
+// commands lists the commands that work with this configuration.
+func commands(c *config.Config) []discord.ApplicationCommandCreate {
 	length := func(example string) discord.ApplicationCommandOptionString {
 		return discord.ApplicationCommandOptionString{Name: "length", Description: "For example " + example, Required: true}
 	}
 	reason := discord.ApplicationCommandOptionString{Name: "reason", Description: "Why"}
-	return []discord.ApplicationCommandCreate{
+	all := []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{Name: "incidents", Description: "List the open incidents"},
 		discord.SlashCommandCreate{Name: "silence", Description: "Silence an alert by name", Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionString{Name: "alert", Description: "Alert name", Required: true, Autocomplete: true},
@@ -89,7 +90,29 @@ func commands() []discord.ApplicationCommandCreate {
 			},
 			discord.ApplicationCommandOptionSubCommand{Name: "end", Description: "End the maintenance now"},
 		}},
+		discord.SlashCommandCreate{Name: "history", Description: "Past incidents and the most frequent alerts", Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionInt{Name: "days", Description: "7 if left out", Choices: []discord.ApplicationCommandOptionChoiceInt{
+				{Name: "7 days", Value: 7}, {Name: "30 days", Value: 30},
+			}},
+		}},
 	}
+	if len(c.Status.Checks) > 0 {
+		all = append(all, discord.SlashCommandCreate{Name: "status", Description: "Is everything OK? Free, does not use the AI"})
+	}
+	if c.AI.DailyLimitUSD > 0 {
+		length := maxQuestion
+		all = append(all,
+			discord.SlashCommandCreate{Name: "ask", Description: "Ask Claude; in the thread of an incident, about that incident", Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionString{Name: "question", Description: "Your question", Required: true, MaxLength: &length},
+			}},
+			discord.SlashCommandCreate{Name: "cost", Description: "What the AI cost, and what is left today"},
+			discord.SlashCommandCreate{Name: "ai", Description: "Turn the automatic summaries on or off", Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{Name: "on", Description: "Write summaries of new incidents"},
+				discord.ApplicationCommandOptionSubCommand{Name: "off", Description: "Write no summaries; questions are still answered"},
+			}},
+		)
+	}
+	return all
 }
 
 func (d *Discord) onButton(e *events.ComponentInteractionCreate) {
@@ -111,6 +134,10 @@ func (d *Discord) onButton(e *events.ComponentInteractionCreate) {
 func (d *Discord) onCommand(e *events.ApplicationCommandInteractionCreate) {
 	data, ok := e.Data.(discord.SlashCommandInteractionData)
 	if !ok {
+		return
+	}
+	if data.CommandPath() == "/ask" {
+		d.onAsk(e, data.String("question"))
 		return
 	}
 	d.answer(e.ApplicationCommandInteraction, e.DeferCreateMessage, e.CreateMessage, func(ctx context.Context, by string) (string, error) {
@@ -141,6 +168,19 @@ func (d *Discord) command(ctx context.Context, data discord.SlashCommandInteract
 		return d.core.StartMaintenance(ctx, length, by, data.String("reason"))
 	case "/maintenance/end":
 		return d.core.EndMaintenance(ctx, by)
+	case "/history":
+		length := time.Duration(cmp.Or(data.Int("days"), 7)) * day
+		return d.historyText(d.core.History(length), length, time.Now()), nil
+	case "/status":
+		return statusText(d.core.Status(ctx)), nil
+	case "/cost":
+		costs, err := d.core.Costs()
+		if err != nil {
+			return "", err
+		}
+		return costText(costs), nil
+	case "/ai/on", "/ai/off":
+		return d.core.PauseAI(ctx, data.CommandPath() == "/ai/off")
 	default:
 		return "", core.UserError("Unknown command.")
 	}
@@ -183,9 +223,19 @@ func (d *Discord) allowed(guild *snowflake.ID, user snowflake.ID) bool {
 	return false
 }
 
-// answer is the one way for buttons and commands: check the user, run the action, tell only them how it went.
+// answer runs an action that is quick, and tells only the person who asked how it went.
 func (d *Discord) answer(
 	i discord.Interaction,
+	deferMessage func(ephemeral bool, opts ...rest.RequestOpt) error,
+	createMessage func(m discord.MessageCreate, opts ...rest.RequestOpt) error,
+	run func(ctx context.Context, by string) (string, error),
+) {
+	d.respond(i, true, actionTimeout, deferMessage, createMessage, run)
+}
+
+// respond is the one way for buttons and commands: check the user, run the action, show the result.
+func (d *Discord) respond(
+	i discord.Interaction, ephemeral bool, timeout time.Duration,
 	deferMessage func(ephemeral bool, opts ...rest.RequestOpt) error,
 	createMessage func(m discord.MessageCreate, opts ...rest.RequestOpt) error,
 	run func(ctx context.Context, by string) (string, error),
@@ -201,10 +251,10 @@ func (d *Discord) answer(
 		return
 	}
 	go func() { // events arrive one after the other, so don't hold up the next one
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		// Discord wants a first answer within 3 seconds. The action runs even if that fails.
-		if err := deferMessage(true, rest.WithCtx(ctx)); err != nil {
+		if err := deferMessage(ephemeral, rest.WithCtx(ctx)); err != nil {
 			slog.Warn("answer failed", "err", err)
 		}
 		text, err := run(ctx, displayName(i))
@@ -215,8 +265,9 @@ func (d *Discord) answer(
 			text = "❌ That did not work. The bot's log has the details."
 		}
 		text = incident.Cut(text, maxMessage)
+		flags := discord.MessageFlagSuppressEmbeds // Discord would open every address in the text
 		_, err = d.client.Rest.UpdateInteractionResponse(i.ApplicationID(), i.Token(),
-			discord.MessageUpdate{Content: &text, AllowedMentions: noMentions()}, rest.WithCtx(ctx))
+			discord.MessageUpdate{Content: &text, AllowedMentions: noMentions(), Flags: &flags}, rest.WithCtx(ctx))
 		if err != nil {
 			slog.Warn("answer failed", "err", err)
 		}
@@ -249,11 +300,7 @@ func (d *Discord) listIncidents() string {
 		if s.Critical {
 			icon = "🔴"
 		}
-		number := fmt.Sprintf("#%d", s.ID)
-		if s.MessageID != 0 {
-			number = fmt.Sprintf("[#%d](https://discord.com/channels/%s/%s/%d)", s.ID, d.guild, d.channel, s.MessageID)
-		}
-		lines = append(lines, fmt.Sprintf("%s %s %s · %s", icon, number, incident.Cut(s.Title, 60), incident.Ago(s.OpenedAt)))
+		lines = append(lines, fmt.Sprintf("%s %s %s · %s", icon, d.link(s.ID, s.MessageID), incident.Cut(s.Title, 60), incident.Ago(s.OpenedAt)))
 	}
 	return cmp.Or(strings.Join(lines, "\n"), "🟢 No open incidents.")
 }

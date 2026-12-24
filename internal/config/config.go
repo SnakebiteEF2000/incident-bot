@@ -45,18 +45,33 @@ type Config struct {
 		File      string `yaml:"file"`
 		ConfigMap string `yaml:"configmap"`
 	} `yaml:"state"`
-	AI         AI  `yaml:"ai"`
+	AI     AI `yaml:"ai"`
+	Status struct {
+		MetricsURL string  `yaml:"metrics_url"`
+		Checks     []Check `yaml:"checks"`
+	} `yaml:"status"`
 	ListenPort int `yaml:"listen_port"`
+}
+
+// Check is one line of /status. It is good while the value of Query is between Min and Max.
+type Check struct {
+	Name  string   `yaml:"name"`
+	Query string   `yaml:"query"`
+	Min   *float64 `yaml:"min"`
+	Max   *float64 `yaml:"max"`
+	Text  string   `yaml:"text"` // {value} is the value of Show, or else of Query
+	Show  string   `yaml:"show"`
 }
 
 // AI configures the explanations by Claude. They are off without a daily limit.
 type AI struct {
-	DailyLimitUSD float64 `yaml:"daily_limit_usd"`
-	Model         string  `yaml:"model"`
-	Prices        Prices  `yaml:"prices"`
-	MetricsURL    string  `yaml:"metrics_url"`
-	LogsURL       string  `yaml:"logs_url"`
-	Context       string  `yaml:"context"`
+	DailyLimitUSD float64   `yaml:"daily_limit_usd"`
+	Model         string    `yaml:"model"`
+	Prices        Prices    `yaml:"prices"`
+	MetricsURL    string    `yaml:"metrics_url"`
+	LogsURL       string    `yaml:"logs_url"`
+	Context       string    `yaml:"context"`
+	KeyExpires    time.Time `yaml:"key_expires"`
 }
 
 // Prices are in USD per million tokens.
@@ -140,7 +155,22 @@ func Parse(r io.Reader) (*Config, error) {
 			return nil, fmt.Errorf("config: ai.prices must be set for the model %s", c.AI.Model)
 		}
 	}
-	return c, nil
+	return c, c.checkStatus()
+}
+
+func (c *Config) checkStatus() error {
+	if c.Status.MetricsURL == "" {
+		c.Status.MetricsURL = c.AI.MetricsURL
+	}
+	if len(c.Status.Checks) > 0 && c.Status.MetricsURL == "" {
+		return errors.New("config: status.metrics_url must be set")
+	}
+	for i, check := range c.Status.Checks {
+		if check.Name == "" || check.Query == "" || check.Text == "" || (check.Min == nil && check.Max == nil) {
+			return fmt.Errorf("config: status check %d needs a name, a query, a text, and min or max", i+1)
+		}
+	}
+	return nil
 }
 
 // Secret returns $NAME, or the content of the file named by $NAME_FILE.

@@ -54,6 +54,23 @@ func (d *Discord) onQuestion(e *events.ModalSubmitInteractionCreate) {
 	})
 }
 
+// onAsk answers a question in place. Everyone sees it in an incident's thread and in the channel, like the other
+// answers; anywhere else only the person who asked.
+func (d *Discord) onAsk(e *events.ApplicationCommandInteractionCreate, question string) {
+	channel := e.Channel().ID()
+	id, inThread := d.core.InThread(uint64(channel))
+	private := !inThread && channel != d.channel
+	question = strings.TrimSpace(question)
+	d.respond(e.ApplicationCommandInteraction, private, questionTimeout, e.DeferCreateMessage, e.CreateMessage,
+		func(ctx context.Context, by string) (string, error) {
+			text, err := d.core.Ask(ctx, id, question)
+			if err != nil {
+				return "", err
+			}
+			return "❓ **" + by + ":** " + question + "\n🤖 " + text, nil
+		})
+}
+
 // onMessage answers when an allowed user mentions the bot in an incident's thread or in the channel.
 func (d *Discord) onMessage(e *events.GuildMessageCreate) {
 	mention := fmt.Sprintf("<@%s>", d.client.ApplicationID)

@@ -39,6 +39,22 @@ maintenance: { max: 4h }
 #   logs_url: http://victorialogs:9428  # VictoriaLogs only, for now
 #   context: |                          # what someone new would need to know about your system
 #     The internet comes in over the switch in the cellar.
+#   key_expires: 2030-01-31             # shown by /cost
+
+# Optional: the checks of /status. A check is green while the value of its query is between min and max (one is enough).
+# The query must have exactly one result; add "or vector(0)" to a count() that can be empty.
+# status:
+#   metrics_url: http://prometheus:9090 # ai.metrics_url if left out
+#   checks:
+#     - name: Internet
+#       query: avg(avg_over_time(probe_success{job="internet"}[5m])) * 100
+#       min: 99
+#       text: "{value} % of the probes succeed"
+#     - name: Backup
+#       query: time() - max(backup_last_success_timestamp_seconds)
+#       max: 90000
+#       show: max(backup_size_bytes) / 1e9    # what {value} is, if it is not the value of the query
+#       text: "{value} GB"
 
 state:
   file: state.json          # or, in Kubernetes without a volume:

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,12 +16,14 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/toolrunner"
 
 	"github.com/SnakebiteEF2000/incident-bot/internal/config"
+	"github.com/SnakebiteEF2000/incident-bot/internal/incident"
 )
 
 const (
 	maxTokens = 16000 // of one response, thinking included
 	maxTurns  = 12    // requests per question
 	maxLookup = 14    // tool calls per question
+	maxLogged = 500   // characters of a query in the bot's own log
 
 	// A refused request can be answered by an older model that costs up to a quarter more.
 	fallbackFactor = 1.25
@@ -143,10 +146,12 @@ type logsInput struct {
 
 func (c *Claude) tools() ([]anthropic.BetaTool, error) {
 	var used atomic.Int32
-	limited := func(run func() (string, error)) (anthropic.BetaToolResultBlockParamContentUnion, error) {
+	limited := func(tool, query string, minutes int, run func() (string, error)) (anthropic.BetaToolResultBlockParamContentUnion, error) {
 		result := "No more lookups for this question. Answer now with what you have, and say what you could not check."
 		if used.Add(1) <= maxLookup {
 			found, err := run()
+			slog.Info("lookup", "tool", tool, "query", incident.Cut(clean(query), maxLogged), "minutes", minutes,
+				"characters", len(found), "err", err)
 			if err != nil {
 				return anthropic.BetaToolResultBlockParamContentUnion{}, err // the runner tells Claude about it
 			}
@@ -158,7 +163,7 @@ func (c *Claude) tools() ([]anthropic.BetaTool, error) {
 	if c.config.MetricsURL != "" {
 		tool, err := toolrunner.NewBetaToolFromJSONSchema("query_metrics", "Query Prometheus metrics with PromQL.",
 			func(ctx context.Context, in metricsInput) (anthropic.BetaToolResultBlockParamContentUnion, error) {
-				return limited(func() (string, error) { return c.source.metrics(ctx, in) })
+				return limited("metrics", in.Query, in.Minutes, func() (string, error) { return c.source.metrics(ctx, in) })
 			})
 		if err != nil {
 			return nil, err
@@ -168,7 +173,7 @@ func (c *Claude) tools() ([]anthropic.BetaTool, error) {
 	if c.config.LogsURL != "" {
 		tool, err := toolrunner.NewBetaToolFromJSONSchema("query_logs", "Search the logs in VictoriaLogs with LogsQL. Returns the newest lines.",
 			func(ctx context.Context, in logsInput) (anthropic.BetaToolResultBlockParamContentUnion, error) {
-				return limited(func() (string, error) { return c.source.logs(ctx, in) })
+				return limited("logs", in.Query, in.Minutes, func() (string, error) { return c.source.logs(ctx, in) })
 			})
 		if err != nil {
 			return nil, err
