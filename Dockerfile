@@ -1,5 +1,5 @@
 # Pinned to the multi-arch index digest; Dependabot keeps it current. CI tests on the same Python minor version.
-FROM python:3.15-alpine@sha256:2699b90f4d562a22e2dd076c82f964032f64814204bff36d271a54ba4cc2c7e2
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
 RUN adduser -D -u 10001 bot
 COPY requirements.txt /app/
