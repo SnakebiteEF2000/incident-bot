@@ -75,6 +75,7 @@ func commands(c *config.Config) []discord.ApplicationCommandCreate {
 	}
 	reason := discord.ApplicationCommandOptionString{Name: "reason", Description: "Why"}
 	all := []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{Name: "help", Description: "What the bot can do"},
 		discord.SlashCommandCreate{Name: "incidents", Description: "List the open incidents"},
 		discord.SlashCommandCreate{Name: "silence", Description: "Silence an alert by name", Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionString{Name: "alert", Description: "Alert name", Required: true, Autocomplete: true},
@@ -102,7 +103,7 @@ func commands(c *config.Config) []discord.ApplicationCommandCreate {
 	if c.AI.DailyLimitUSD > 0 {
 		length := maxQuestion
 		all = append(all,
-			discord.SlashCommandCreate{Name: "ask", Description: "Ask Claude; in the thread of an incident, about that incident", Options: []discord.ApplicationCommandOption{
+			discord.SlashCommandCreate{Name: "ask", Description: "Ask Claude, from the daily budget; in the thread of an incident, about that incident", Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionString{Name: "question", Description: "Your question", Required: true, MaxLength: &length},
 			}},
 			discord.SlashCommandCreate{Name: "cost", Description: "What the AI cost, and what is left today"},
@@ -147,6 +148,8 @@ func (d *Discord) onCommand(e *events.ApplicationCommandInteractionCreate) {
 
 func (d *Discord) command(ctx context.Context, data discord.SlashCommandInteractionData, by string) (string, error) {
 	switch data.CommandPath() {
+	case "/help":
+		return helpText(d.commands, d.core.HasAI()), nil
 	case "/incidents":
 		return d.listIncidents(), nil
 	case "/silence":

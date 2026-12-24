@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- `/help` lists the commands and buttons.
+
 ## 0.4.0
 
 - `/status` shows your own checks at a glance, `/history` the past incidents and the most frequent alerts.

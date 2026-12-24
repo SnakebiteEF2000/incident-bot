@@ -64,7 +64,7 @@ Copy [`examples/config.yaml`](examples/config.yaml) to `config.yaml` and fill in
 docker run -d --name incident-bot -p 8080:8080 \
   -e CONFIG=/config.yaml -e DISCORD_TOKEN -e API_TOKEN \
   -v "$PWD/config.yaml:/config.yaml:ro" -v incident-bot:/data \
-  ghcr.io/snakebiteef2000/incident-bot:0.4.0
+  ghcr.io/snakebiteef2000/incident-bot:0.4.1
 ```
 
 `API_TOKEN` is any long random string (`openssl rand -hex 32`). Alertmanager and your scripts must send it.
@@ -87,6 +87,7 @@ Add one webhook receiver per area; the area is the last part of the URL: `http:/
 | **Acknowledge** | Stops the reminders. A new critical alert in the incident starts them again. |
 | **Silence 1 h / 4 h / Until resolved** | Silences the alerts that fire now. |
 | **Unsilence** | Removes that silence. |
+| `/help` | Lists the commands and buttons. |
 | `/incidents` | Lists the open incidents. |
 | `/silence alert length [reason]` | Silences an alert by name, for example for `2h` or `3d`. |
 | `/unsilence [silence]` | Lists the silences made with the bot, or removes one. |

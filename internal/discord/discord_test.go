@@ -286,7 +286,7 @@ func TestButtonsOnlyForTheAllowedUserInTheRightServer(t *testing.T) {
 
 func TestCommandsAreValidForDiscord(t *testing.T) {
 	c := testutil.Config(t)
-	if n := len(commands(c)); n != 5 {
+	if n := len(commands(c)); n != 6 {
 		t.Errorf("%d commands without AI and checks", n)
 	}
 	c.AI.DailyLimitUSD, c.Status.Checks = 1, []config.Check{{}}
@@ -427,6 +427,27 @@ func TestCommands(t *testing.T) {
 			t.Errorf("%s: %q, private %t", test.data, got, private)
 		}
 	}
+}
+
+func TestHelpListsEveryCommand(t *testing.T) {
+	c := testutil.Config(t)
+	if got := helpText(commands(c), false); strings.Contains(got, "/ask") || strings.Contains(got, "🤖") {
+		t.Errorf("mentions the AI, which is off: %s", got)
+	}
+	c.AI.DailyLimitUSD, c.Status.Checks = 1, []config.Check{{}}
+	got := helpText(commands(c), true)
+	for _, want := range []string{
+		"`/help` ", "`/incidents` ", "`/silence <alert> <length> [reason]` ", "`/unsilence [silence]` ", "`/maintenance start <length> [reason]` ",
+		"`/maintenance end` ", "`/history [days]` ", "`/status` ", "`/ask <question>` ", "`/cost` ", "`/ai on` ", "`/ai off` ", "🤖",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is missing", want)
+		}
+	}
+	if n := len([]rune(got)); n > maxMessage {
+		t.Errorf("%d characters are too long for a message", n)
+	}
+	t.Log("\n" + got)
 }
 
 func TestReports(t *testing.T) {
