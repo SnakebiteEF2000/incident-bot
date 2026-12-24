@@ -60,6 +60,8 @@ func components(u core.Update) []discord.LayoutComponent {
 			button = discord.NewSecondaryButton("Until resolved", id)
 		case core.Unsilence:
 			button, emoji = discord.NewSecondaryButton("Unsilence", id), "🔔"
+		case core.AskAI:
+			button, emoji = discord.NewSecondaryButton("Ask", id), "🤖"
 		}
 		row = append(row, button.WithEmoji(discord.ComponentEmoji{Name: emoji}))
 	}
@@ -93,6 +95,12 @@ func commands() []discord.ApplicationCommandCreate {
 func (d *Discord) onButton(e *events.ComponentInteractionCreate) {
 	id, action, ok := parseButtonID(e.Data.CustomID())
 	if !ok {
+		return
+	}
+	if action == core.AskAI && d.allowed(e.GuildID(), e.User().ID) {
+		if err := e.Modal(questionDialog(id)); err != nil {
+			slog.Warn("opening the dialog failed", "err", err)
+		}
 		return
 	}
 	d.answer(e.ComponentInteraction, e.DeferCreateMessage, e.CreateMessage, func(ctx context.Context, by string) (string, error) {

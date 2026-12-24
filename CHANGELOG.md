@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Optional AI: Claude writes a short summary of each incident and answers questions, with read-only access to metrics and
+  logs and a daily spending limit.
+
 ## 0.2.0
 
 - Rewritten in Go: one static binary in an image built from scratch, for amd64 and arm64. Configuration, HTTP API and

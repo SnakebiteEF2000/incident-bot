@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SnakebiteEF2000/incident-bot/internal/ai"
 	"github.com/SnakebiteEF2000/incident-bot/internal/alertmanager"
 	"github.com/SnakebiteEF2000/incident-bot/internal/bot"
 	"github.com/SnakebiteEF2000/incident-bot/internal/config"
@@ -88,6 +89,16 @@ func run() error {
 		return err
 	}
 	b := bot.New(c, state, storage, alertmanager.New(c.Alertmanager.URL), connection)
+	if c.AI.DailyLimitUSD > 0 {
+		key, err := config.Secret("ANTHROPIC_API_KEY")
+		if err != nil {
+			return err
+		}
+		if key == "" {
+			return errors.New("ANTHROPIC_API_KEY (or ..._FILE) must be set, or remove ai.daily_limit_usd")
+		}
+		b.UseAI(ai.New(key, c.AI))
+	}
 
 	server := &http.Server{
 		Addr: fmt.Sprintf(":%d", c.ListenPort), Handler: web.Handler(b, apiToken), ReadHeaderTimeout: 10 * time.Second,

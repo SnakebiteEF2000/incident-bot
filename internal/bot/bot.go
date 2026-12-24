@@ -26,6 +26,7 @@ const (
 
 	retryPublish = 30 * time.Second
 	housekeeping = time.Minute
+	summaryCheck = 10 * time.Second
 
 	noticeTimeout = 10 * time.Second
 	expired       = "expired" // Alertmanager's state of a silence that is over
@@ -88,6 +89,7 @@ const (
 	SilenceFourHours Action = "4h"
 	SilenceResolved  Action = "resolved"
 	Unsilence        Action = "unsilence"
+	AskAI            Action = "ask" // opens a dialog; see Bot.Ask
 )
 
 // Bot is safe for concurrent use.
@@ -98,19 +100,24 @@ type Bot struct {
 	publisher Publisher
 	now       func() time.Time
 	wake      chan struct{}
+	analyst   Analyst    // nil: no AI
+	thinking  sync.Mutex // held while the AI works
 
 	mu       sync.Mutex
 	state    *incident.State
 	engine   *incident.Engine
 	webhooks int
 	errors   map[string]int
+	asked    map[int][]exchange // by incident; forgotten on a restart
+
+	spentTotal float64 // since the start
 }
 
 // New returns a bot that continues from this state.
 func New(c *config.Config, state *incident.State, store Store, am Alertmanager, p Publisher) *Bot {
 	return &Bot{
 		config: c, state: state, engine: incident.NewEngine(c, state), store: store, am: am, publisher: p,
-		now: time.Now, wake: make(chan struct{}, 1), errors: map[string]int{},
+		now: time.Now, wake: make(chan struct{}, 1), errors: map[string]int{}, asked: map[int][]exchange{},
 	}
 }
 
@@ -307,6 +314,11 @@ func (b *Bot) Run(ctx context.Context) {
 	retry, tick := time.NewTicker(retryPublish), time.NewTicker(housekeeping)
 	defer retry.Stop()
 	defer tick.Stop()
+	if b.analyst != nil {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		wg.Go(func() { b.runSummaries(ctx) })
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -317,6 +329,19 @@ func (b *Bot) Run(ctx context.Context) {
 		case <-retry.C:
 		}
 		b.publishChanges(ctx)
+	}
+}
+
+func (b *Bot) runSummaries(ctx context.Context) {
+	tick := time.NewTicker(summaryCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			b.summarize(ctx)
+		}
 	}
 }
 
@@ -379,9 +404,14 @@ func (b *Bot) actions(inc *incident.Incident) []Action {
 		actions = append(actions, Acknowledge)
 	}
 	if len(b.engine.Silences(inc)) > 0 {
-		return append(actions, Unsilence)
+		actions = append(actions, Unsilence)
+	} else {
+		actions = append(actions, SilenceOneHour, SilenceFourHours, SilenceResolved)
 	}
-	return append(actions, SilenceOneHour, SilenceFourHours, SilenceResolved)
+	if b.HasAI() {
+		actions = append(actions, AskAI)
+	}
+	return actions
 }
 
 func (b *Bot) housekeep(ctx context.Context) {
@@ -480,6 +510,29 @@ func (b *Bot) Incidents() []Summary {
 	return list
 }
 
+// Thread returns the thread of an incident.
+func (b *Bot) Thread(incidentID int) (threadID uint64, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	inc := b.state.Incidents[incidentID]
+	if inc == nil {
+		return 0, false
+	}
+	return inc.ThreadID, inc.ThreadID != 0
+}
+
+// InThread returns the incident that this thread belongs to.
+func (b *Bot) InThread(threadID uint64) (incidentID int, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, inc := range b.state.Incidents {
+		if inc.ThreadID == threadID {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
 // FiringNames lists the names of all alerts in open incidents.
 func (b *Bot) FiringNames() []string {
 	b.mu.Lock()
@@ -510,7 +563,8 @@ type Stats struct {
 	Critical, Warning, Unpublished    int
 	Webhooks                          int
 	DiscordErrors, AlertmanagerErrors int
-	StoreErrors                       int
+	StoreErrors, AIErrors             int
+	SpentUSD                          float64
 }
 
 // Stats returns the current numbers.
@@ -521,6 +575,7 @@ func (b *Bot) Stats() Stats {
 	s := Stats{
 		Connected: connected, Webhooks: b.webhooks, DiscordErrors: b.errors["discord"],
 		AlertmanagerErrors: b.errors["alertmanager"], StoreErrors: b.errors["store"],
+		AIErrors: b.errors["ai"], SpentUSD: b.spentTotal,
 	}
 	for _, inc := range b.state.Incidents {
 		if inc.Dirty {

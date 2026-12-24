@@ -48,6 +48,9 @@ func (e *Engine) Card(inc *Incident) Card {
 	default:
 		title = "🟠 " + title
 	}
+	if inc.Summary != "" {
+		lines = append(lines, "🤖 "+inc.Summary, "")
+	}
 	if inc.Open() {
 		lines = append(lines, e.details(inc, lead, alerts)...)
 	}
@@ -68,7 +71,7 @@ func (e *Engine) Card(inc *Incident) Card {
 
 func (e *Engine) details(inc *Incident, lead *Alert, alerts []*Alert) []string {
 	var lines []string
-	if lead.Description != "" {
+	if lead.Description != "" && inc.Summary == "" { // the summary says it better
 		lines = append(lines, lead.Description, "")
 	}
 	slices.SortFunc(alerts, func(a, b *Alert) int {

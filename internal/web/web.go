@@ -125,5 +125,9 @@ incident_bot_webhooks_total %d
 incident_bot_errors_total{kind="discord"} %d
 incident_bot_errors_total{kind="alertmanager"} %d
 incident_bot_errors_total{kind="store"} %d
-`, connected, s.Critical, s.Warning, s.Unpublished, s.Webhooks, s.DiscordErrors, s.AlertmanagerErrors, s.StoreErrors)
+incident_bot_errors_total{kind="ai"} %d
+# HELP incident_bot_ai_cost_usd_total What the AI cost, by the configured prices.
+# TYPE incident_bot_ai_cost_usd_total counter
+incident_bot_ai_cost_usd_total %g
+`, connected, s.Critical, s.Warning, s.Unpublished, s.Webhooks, s.DiscordErrors, s.AlertmanagerErrors, s.StoreErrors, s.AIErrors, s.SpentUSD)
 }

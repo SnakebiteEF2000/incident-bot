@@ -34,6 +34,9 @@ type Incident struct {
 	Alerts     map[string]*Alert `json:"alerts"`
 	MessageID  uint64            `json:"message_id,omitempty"`
 	ThreadID   uint64            `json:"thread_id,omitempty"`
+	Summary    string            `json:"summary,omitempty"`    // by the AI
+	SummaryDue time.Time         `json:"summary_due,omitzero"` // when to write it, or to write it again
+	Summaries  int               `json:"summaries,omitempty"`  // how often it was written
 
 	// What Discord does not show yet:
 	Dirty    bool     `json:"dirty,omitempty"`
@@ -116,6 +119,13 @@ type State struct {
 	Incidents   map[int]*Incident `json:"incidents"`
 	Silences    []*Silence        `json:"silences"`
 	Maintenance *Maintenance      `json:"maintenance,omitempty"`
+	Spent       Spent             `json:"spent,omitzero"`
+}
+
+// Spent is what the AI cost on one day.
+type Spent struct {
+	Day string  `json:"day"` // in UTC
+	USD float64 `json:"usd"`
 }
 
 // NewState returns an empty state.

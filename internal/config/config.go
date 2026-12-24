@@ -45,8 +45,31 @@ type Config struct {
 		File      string `yaml:"file"`
 		ConfigMap string `yaml:"configmap"`
 	} `yaml:"state"`
+	AI         AI  `yaml:"ai"`
 	ListenPort int `yaml:"listen_port"`
 }
+
+// AI configures the explanations by Claude. They are off without a daily limit.
+type AI struct {
+	DailyLimitUSD float64 `yaml:"daily_limit_usd"`
+	Model         string  `yaml:"model"`
+	Prices        Prices  `yaml:"prices"`
+	MetricsURL    string  `yaml:"metrics_url"`
+	LogsURL       string  `yaml:"logs_url"`
+	Context       string  `yaml:"context"`
+}
+
+// Prices are in USD per million tokens.
+type Prices struct {
+	Input      float64 `yaml:"input"`
+	Output     float64 `yaml:"output"`
+	CacheRead  float64 `yaml:"cache_read"`
+	CacheWrite float64 `yaml:"cache_write"`
+}
+
+const defaultModel = "claude-opus-5-6"
+
+var defaultPrices = Prices{Input: 4, Output: 20, CacheRead: 0.2, CacheWrite: 5}
 
 // Area is a group of alerts that belong together, such as "network".
 type Area struct {
@@ -105,6 +128,17 @@ func Parse(r io.Reader) (*Config, error) {
 		return nil, errors.New("config: discord.allowed_users must name at least one user")
 	case c.Alertmanager.URL == "":
 		return nil, errors.New("config: alertmanager.url must be set")
+	case c.AI.DailyLimitUSD < 0:
+		return nil, errors.New("config: ai.daily_limit_usd must not be negative")
+	}
+	if c.AI.Model == "" {
+		c.AI.Model = defaultModel
+	}
+	if c.AI.Prices == (Prices{}) {
+		c.AI.Prices = defaultPrices
+		if c.AI.Model != defaultModel { // the limit would count wrong
+			return nil, fmt.Errorf("config: ai.prices must be set for the model %s", c.AI.Model)
+		}
 	}
 	return c, nil
 }

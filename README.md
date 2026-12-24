@@ -29,6 +29,8 @@ Dashboard
 - **Keeps the history in a thread:** what fired, what was resolved, who acknowledged or silenced it.
 - **Buttons** to acknowledge and silence. A silence covers exactly what fires now; anything new still gets through.
 - **Maintenance mode,** from Discord or from a script. It silences warnings only, and always ends by itself.
+- **Explains itself (optional):** Claude looks at your metrics and logs, writes what is happening, the likely cause and
+  whether to act, and answers questions in the thread.
 - **Mentions you only when it matters:** when something critical starts, and as a reminder until you acknowledge it.
 
 ## How it works
@@ -40,7 +42,8 @@ Prometheus / vmalert ──> Alertmanager ──webhook──> incident-bot ─�
 ```
 
 Alertmanager stays in charge of routing, inhibition and silences. The bot only needs outbound access to Discord:
-no public URL, no open port to the internet, and none of Discord's privileged intents (it cannot read your messages).
+no public URL, no open port to the internet, and none of Discord's privileged intents (it can read a message only if you
+mention the bot in it).
 
 ## Set it up
 
@@ -61,7 +64,7 @@ Copy [`examples/config.yaml`](examples/config.yaml) to `config.yaml` and fill in
 docker run -d --name incident-bot -p 8080:8080 \
   -e CONFIG=/config.yaml -e DISCORD_TOKEN -e API_TOKEN \
   -v "$PWD/config.yaml:/config.yaml:ro" -v incident-bot:/data \
-  ghcr.io/snakebiteef2000/incident-bot:0.2.0
+  ghcr.io/snakebiteef2000/incident-bot:0.3.0
 ```
 
 `API_TOKEN` is any long random string (`openssl rand -hex 32`). Alertmanager and your scripts must send it.
@@ -90,6 +93,8 @@ Add one webhook receiver per area; the area is the last part of the URL: `http:/
 | `/maintenance start length [reason]` | Silences all warnings. Critical alerts still arrive. |
 | `/maintenance end` | Ends it early. |
 
+With the AI turned on, the **Ask** button or a mention of the bot in the thread gets you an answer.
+
 From a script, for example around an upgrade:
 
 ```sh
@@ -99,6 +104,22 @@ kubectl exec deploy/incident-bot -- incident-bot maintenance end
 
 or `POST /maintenance/start` with `{"length": "2h", "reason": "cluster upgrade"}` and the header
 `Authorization: Bearer <API_TOKEN>`.
+
+## AI
+
+Off by default. To turn it on, set `ANTHROPIC_API_KEY` and add an `ai` section to the configuration
+([example](examples/config.yaml)). Two minutes after an incident opens, Claude (Opus 5.6) looks up what it needs and adds
+a short summary to the message. When the incident ends, the summary is written again with the outcome.
+
+- **Read-only:** Claude can run PromQL and LogsQL queries. It has no tool that changes anything, so a manipulated log
+  line can at worst cause a wrong explanation.
+- **What is sent to Anthropic:** the alerts with their labels, your `context`, the questions, and the results of the
+  queries: metrics and log lines, with host names and whatever else is in them. The bot removes what looks like a
+  password or token, but it can't recognise every secret. Claude Opus 5.6 needs Anthropic's 30-day data retention.
+- **Cost:** `daily_limit_usd` is checked before every request, so a day can go over by one request at most. The bot
+  counts with list prices; for a different `model`, set `prices`. An incident gets three summaries at most, and one that
+  ends within two minutes gets none. `incident_bot_ai_cost_usd_total` shows what was spent.
+- **If it fails** or the limit is reached, incidents work as always, only without a summary.
 
 ## Good to know
 
@@ -135,6 +156,7 @@ docker build -t incident-bot .
 | `internal/incident` | Groups alerts into incidents and describes them. Pure logic, no network. |
 | `internal/bot` | Everything the bot can do; guards the state. |
 | `internal/discord` | Messages, threads, buttons and slash commands. |
+| `internal/ai` | Claude, and the lookups it may do. |
 | `internal/web` | Webhook, maintenance API, metrics. |
 | `internal/alertmanager`, `internal/store`, `internal/config` | Alertmanager's API, the state file or ConfigMap, the configuration. |
 

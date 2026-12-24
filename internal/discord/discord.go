@@ -41,8 +41,8 @@ func New(token string, c *config.Config, options ...bot.ConfigOpt) (*Discord, er
 		d.users = append(d.users, snowflake.ID(user))
 	}
 	options = append([]bot.ConfigOpt{
-		// No privileged intents: the bot never sees ordinary messages.
-		bot.WithGatewayConfigOpts(gateway.WithIntents(gateway.IntentGuilds)),
+		// Not the privileged message content intent: Discord shows the bot the text of a message only if it is mentioned.
+		bot.WithGatewayConfigOpts(gateway.WithIntents(intents(c))),
 		bot.WithGatewayCloseHandler(func(_ gateway.Gateway, err error) {
 			select {
 			case d.closed <- err:
@@ -52,10 +52,19 @@ func New(token string, c *config.Config, options ...bot.ConfigOpt) (*Discord, er
 		bot.WithEventListenerFunc(d.onButton),
 		bot.WithEventListenerFunc(d.onCommand),
 		bot.WithEventListenerFunc(d.onAutocomplete),
+		bot.WithEventListenerFunc(d.onQuestion),
+		bot.WithEventListenerFunc(d.onMessage),
 	}, options...)
 	client, err := disgo.New(token, options...)
 	d.client = client
 	return d, err
+}
+
+func intents(c *config.Config) gateway.Intents {
+	if c.AI.DailyLimitUSD > 0 {
+		return gateway.IntentGuilds | gateway.IntentGuildMessages
+	}
+	return gateway.IntentGuilds
 }
 
 // Open registers the slash commands and connects. Buttons and commands act on b.

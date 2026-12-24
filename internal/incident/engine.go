@@ -16,6 +16,9 @@ const (
 	// on a restart, until Prometheus or vmalert send the alerts again.
 	MissingGrace = 5 * time.Minute
 	keepResolved = 24 * time.Hour
+
+	// SummaryDelay gives related alerts time to arrive, and spares incidents that end by themselves.
+	SummaryDelay = 2 * time.Minute
 )
 
 // Engine applies events to the state. It is not safe for concurrent use.
@@ -86,6 +89,7 @@ func (e *Engine) fire(alert *Alert, now time.Time) {
 		inc.Ping = true
 		inc.AckedBy = "" // acknowledging a warning says nothing about a critical alert
 		inc.NotifiedAt = now
+		inc.SummaryDue = now.Add(SummaryDelay) // a new situation
 	}
 }
 
@@ -144,6 +148,7 @@ func (e *Engine) open(area string, now time.Time) *Incident {
 	e.state.LastID++
 	inc := &Incident{
 		ID: e.state.LastID, Area: area, OpenedAt: now, JoinedAt: now, NotifiedAt: now, Alerts: map[string]*Alert{},
+		SummaryDue: now.Add(SummaryDelay),
 	}
 	e.state.Incidents[inc.ID] = inc
 	return inc
@@ -163,6 +168,10 @@ func (e *Engine) closeFinished(now time.Time) {
 		if len(inc.Active()) == 0 {
 			inc.ResolvedAt = now
 			inc.Note("🟢 Everything is resolved")
+			inc.SummaryDue = time.Time{}
+			if inc.Summary != "" { // it would keep describing a problem that is over
+				inc.SummaryDue = now
+			}
 		}
 	}
 }
@@ -212,6 +221,43 @@ func (e *Engine) endMissing(now time.Time, known map[string]bool) {
 // OpenIncidents returns the open incidents, newest first.
 func (e *Engine) OpenIncidents() []*Incident {
 	return slices.DeleteFunc(e.newestFirst(), func(i *Incident) bool { return !i.Open() })
+}
+
+// DueSummaries returns the incidents whose summary should be written now, oldest first.
+func (e *Engine) DueSummaries(now time.Time) []*Incident {
+	due := slices.DeleteFunc(e.newestFirst(), func(i *Incident) bool {
+		return i.SummaryDue.IsZero() || now.Before(i.SummaryDue)
+	})
+	slices.Reverse(due)
+	return due
+}
+
+// Facts describes the incident for the AI.
+func (e *Engine) Facts(inc *Incident) map[string]any {
+	const maxAlerts = 30
+	var alerts []map[string]any
+	all := slices.SortedFunc(maps.Values(inc.Alerts), func(a, b *Alert) int {
+		return cmp.Or(first(a.Active(), b.Active()), bySeverityThenAge(a, b))
+	})
+	for _, a := range all[:min(len(all), maxAlerts)] {
+		one := map[string]any{
+			"summary": a.Summary, "description": a.Description, "labels": a.Labels, "started": a.StartsAt.UTC().Format(time.RFC3339),
+		}
+		if !a.Active() {
+			one["ended"] = a.EndedAt.UTC().Format(time.RFC3339)
+		}
+		alerts = append(alerts, one)
+	}
+	facts := map[string]any{
+		"id": inc.ID, "area": inc.Area, "opened": inc.OpenedAt.UTC().Format(time.RFC3339), "alert_count": len(all), "alerts": alerts,
+	}
+	if !inc.Open() {
+		facts["resolved"] = inc.ResolvedAt.UTC().Format(time.RFC3339)
+	}
+	if inc.Summary != "" {
+		facts["summary"] = inc.Summary
+	}
+	return facts
 }
 
 // Silences returns the silences of this incident.

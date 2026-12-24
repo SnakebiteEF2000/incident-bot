@@ -31,6 +31,15 @@ reminders:                  # "still open" in the thread, until someone acknowle
 silences: { max: 7d }       # longest silence, also for "until resolved"
 maintenance: { max: 4h }
 
+# Optional: Claude explains incidents and answers questions. Needs ANTHROPIC_API_KEY. See "AI" in the README for what
+# is sent to Anthropic.
+# ai:
+#   daily_limit_usd: 1                  # after that, no summaries until midnight UTC; incidents work as always
+#   metrics_url: http://prometheus:9090 # Prometheus or VictoriaMetrics
+#   logs_url: http://victorialogs:9428  # VictoriaLogs only, for now
+#   context: |                          # what someone new would need to know about your system
+#     The internet comes in over the switch in the cellar.
+
 state:
   file: state.json          # or, in Kubernetes without a volume:
   # configmap: incident-bot-state

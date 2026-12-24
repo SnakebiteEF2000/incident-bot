@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/SnakebiteEF2000/incident-bot/internal/alertmanager"
 	core "github.com/SnakebiteEF2000/incident-bot/internal/bot"
@@ -295,5 +297,64 @@ func TestCommandsAreValidForDiscord(t *testing.T) {
 		if n := len(m[1]); n < 1 || n > 100 {
 			t.Errorf("description of %d characters: %q", n, m[1])
 		}
+	}
+}
+
+type fakeAnalyst struct{ prompts chan string }
+
+func (f fakeAnalyst) Ask(_ context.Context, prompt string, _ float64) (string, float64, error) {
+	f.prompts <- prompt
+	return "see https://example.com", 0.1, nil
+}
+
+func TestQuestionsInTheThread(t *testing.T) {
+	d, s := setup(t)
+	c := testutil.Config(t)
+	c.AI.DailyLimitUSD = 1
+	d.core = core.New(c, incident.NewState(), store.File(t.TempDir()+"/state.json"), alertmanager.New("http://127.0.0.1:1"), d)
+	analyst := fakeAnalyst{make(chan string, 1)}
+	d.core.UseAI(analyst)
+
+	say := func(user, channel uint64, isBot bool, text string) {
+		d.onMessage(&events.GuildMessageCreate{GenericGuildMessage: &events.GenericGuildMessage{
+			GenericEvent: events.NewGenericEvent(d.client, 0, 0), GuildID: 1, ChannelID: snowflake.ID(channel),
+			Message: discord.Message{ID: 7, ChannelID: snowflake.ID(channel), Content: text, Author: discord.User{ID: snowflake.ID(user), Bot: isBot}},
+		}})
+	}
+	say(43, 2, false, "<@99> why?") // someone else
+	say(42, 5, false, "<@99> why?") // another channel
+	say(42, 2, false, "why?")       // not to the bot
+	say(42, 2, true, "<@99> why?")  // a bot
+	time.Sleep(50 * time.Millisecond)
+	if calls := s.take(); len(calls) != 0 {
+		t.Fatalf("%q", paths(calls))
+	}
+
+	say(42, 2, false, "<@99> why?")
+	if prompt := <-analyst.prompts; !strings.HasSuffix(prompt, "Question: why?") {
+		t.Errorf("%s", prompt)
+	}
+	var calls []call
+	for range 200 {
+		if calls = append(calls, s.take()...); len(calls) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := paths(calls); !slices.Equal(got, []string{"POST /channels/2/messages", "PATCH /channels/2/messages/200"}) {
+		t.Fatalf("%q", got)
+	}
+	if got := content(t, calls[1]); got != "🤖 see https://example.com" || !strings.Contains(calls[1].body, `"flags":4`) {
+		t.Errorf("%s", calls[1].body)
+	}
+}
+
+func TestQuestionDialogIsValidForDiscord(t *testing.T) {
+	m := questionDialog(123456)
+	if len(m.Title) > 45 {
+		t.Errorf("the title has %d characters", len(m.Title))
+	}
+	if id, action, ok := parseButtonID(m.CustomID); !ok || id != 123456 || action != core.AskAI {
+		t.Errorf("%s", m.CustomID)
 	}
 }
