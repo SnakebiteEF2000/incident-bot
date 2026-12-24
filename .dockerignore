@@ -1,3 +1,5 @@
 *
-!incident_bot/*.py
-!requirements.txt
+!go.mod
+!go.sum
+!main.go
+!internal

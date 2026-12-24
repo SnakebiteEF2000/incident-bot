@@ -1,0 +1,151 @@
+// Package config reads the YAML configuration and the secrets from the environment.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Config is everything except the secrets. examples/config.yaml explains the options.
+type Config struct {
+	Discord struct {
+		GuildID      uint64   `yaml:"guild_id"`
+		ChannelID    uint64   `yaml:"channel_id"`
+		AllowedUsers []uint64 `yaml:"allowed_users"`
+	} `yaml:"discord"`
+	Alertmanager struct {
+		URL string `yaml:"url"`
+	} `yaml:"alertmanager"`
+	Areas       map[string]Area `yaml:"areas"`
+	Correlation struct {
+		Window         Duration          `yaml:"window"`
+		Causes         []Cause           `yaml:"causes"`
+		Standalone     map[string]string `yaml:"standalone"`
+		VolatileLabels []string          `yaml:"volatile_labels"`
+	} `yaml:"correlation"`
+	Reminders struct {
+		Critical Duration `yaml:"critical"`
+		Warning  Duration `yaml:"warning"`
+	} `yaml:"reminders"`
+	Silences struct {
+		Max Duration `yaml:"max"`
+	} `yaml:"silences"`
+	Maintenance struct {
+		Max Duration `yaml:"max"`
+	} `yaml:"maintenance"`
+	State struct {
+		File      string `yaml:"file"`
+		ConfigMap string `yaml:"configmap"`
+	} `yaml:"state"`
+	ListenPort int `yaml:"listen_port"`
+}
+
+// Area is a group of alerts that belong together, such as "network".
+type Area struct {
+	Title string `yaml:"title"`
+	URL   string `yaml:"url"`
+}
+
+// Cause names an alert whose side effects in these areas join its incident.
+type Cause struct {
+	Alert string   `yaml:"alert"`
+	Areas []string `yaml:"areas"`
+}
+
+// Area returns the configured area, or one titled after its name.
+func (c *Config) Area(name string) Area {
+	area := c.Areas[name]
+	if area.Title == "" {
+		area.Title = name
+	}
+	return area
+}
+
+// Load reads the file and fills in the defaults.
+func Load(path string) (*Config, error) {
+	f, err := os.Open(path) //nolint:gosec // the path comes from whoever runs the bot
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // only read
+	return Parse(f)
+}
+
+// Parse is Load for an open file.
+func Parse(r io.Reader) (*Config, error) {
+	c := &Config{ListenPort: 8080}
+	c.Correlation.Window = Duration(10 * time.Minute)
+	c.Correlation.VolatileLabels = []string{
+		"pod", "instance", "container", "endpoint", "uid", "prometheus", "replica", "service", "job",
+	}
+	c.Reminders.Critical = Duration(4 * time.Hour)
+	c.Reminders.Warning = Duration(24 * time.Hour)
+	c.Silences.Max = Duration(7 * 24 * time.Hour)
+	c.Maintenance.Max = Duration(4 * time.Hour)
+	c.State.File = "state.json"
+
+	decoder := yaml.NewDecoder(r)
+	decoder.KnownFields(true) // a typo is an error, not an option that silently does nothing
+	if err := decoder.Decode(c); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	c.Alertmanager.URL = strings.TrimRight(c.Alertmanager.URL, "/")
+	switch {
+	case c.Discord.GuildID == 0 || c.Discord.ChannelID == 0:
+		return nil, errors.New("config: discord.guild_id and discord.channel_id must be set")
+	case len(c.Discord.AllowedUsers) == 0:
+		return nil, errors.New("config: discord.allowed_users must name at least one user")
+	case c.Alertmanager.URL == "":
+		return nil, errors.New("config: alertmanager.url must be set")
+	}
+	return c, nil
+}
+
+// Secret returns $NAME, or the content of the file named by $NAME_FILE.
+func Secret(name string) (string, error) {
+	if path := os.Getenv(name + "_FILE"); path != "" {
+		content, err := os.ReadFile(path) //nolint:gosec // the path comes from whoever runs the bot
+		return strings.TrimSpace(string(content)), err
+	}
+	return strings.TrimSpace(os.Getenv(name)), nil
+}
+
+// Duration is a time.Duration that also knows days: "90m", "1h30m", "2d".
+type Duration time.Duration
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
+	parsed, err := ParseDuration(node.Value)
+	*d = Duration(parsed)
+	return err
+}
+
+var (
+	durationFormat = regexp.MustCompile(`^(\d{1,6}[smhd])+$`)
+	durationPart   = regexp.MustCompile(`(\d+)([smhd])`)
+	units          = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}
+)
+
+// ParseDuration parses "90m", "1h30m" or "2d". It must be longer than 0.
+func ParseDuration(text string) (time.Duration, error) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	var total time.Duration
+	if durationFormat.MatchString(text) {
+		for _, part := range durationPart.FindAllStringSubmatch(text, -1) {
+			n, _ := strconv.Atoi(part[1])
+			total += time.Duration(n) * units[part[2]]
+		}
+	}
+	if total <= 0 {
+		return 0, fmt.Errorf("%q is not a duration (examples: 30m, 1h30m, 2d)", text)
+	}
+	return total, nil
+}

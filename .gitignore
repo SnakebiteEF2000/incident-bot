@@ -1,9 +1,5 @@
-__pycache__/
-*.egg-info/
-.venv/
-.ruff_cache/
-build/
+/incident-bot
 /config.yaml
 /state.json
-/state.tmp
+/state.json.tmp
 .env

@@ -4,7 +4,8 @@
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Turns [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) notifications into interactive Discord
-incidents. Made for homelabs and small setups: one person or a few, one Discord server, one small container.
+incidents. Made for homelabs and small setups: one person or a few, one Discord server, one static binary in
+an image without a shell or operating system.
 
 Alertmanager's own Discord messages pile up: every change is a new message, and a node reboot can easily cause dozens.
 incident-bot keeps **one message per incident** and edits it as things change:
@@ -60,7 +61,7 @@ Copy [`examples/config.yaml`](examples/config.yaml) to `config.yaml` and fill in
 docker run -d --name incident-bot -p 8080:8080 \
   -e CONFIG=/config.yaml -e DISCORD_TOKEN -e API_TOKEN \
   -v "$PWD/config.yaml:/config.yaml:ro" -v incident-bot:/data \
-  ghcr.io/snakebiteef2000/incident-bot:0.1.0
+  ghcr.io/snakebiteef2000/incident-bot:0.2.0
 ```
 
 `API_TOKEN` is any long random string (`openssl rand -hex 32`). Alertmanager and your scripts must send it.
@@ -121,15 +122,21 @@ or `POST /maintenance/start` with `{"length": "2h", "reason": "cluster upgrade"}
 
 ## Development
 
-Python 3.12 or later. The incident logic (`incidents.py`) knows nothing about Discord or HTTP, and all actions go
-through `service.py`, so nearly everything can be tested without a network.
+Go 1.27 or later.
 
 ```sh
-python -m venv .venv && . .venv/bin/activate
-pip install -e . ruff
-python -m unittest
-ruff check . && ruff format --check .
+go test -race ./...
+golangci-lint run
+docker build -t incident-bot .
 ```
+
+| Package | What it does |
+|---|---|
+| `internal/incident` | Groups alerts into incidents and describes them. Pure logic, no network. |
+| `internal/bot` | Everything the bot can do; guards the state. |
+| `internal/discord` | Messages, threads, buttons and slash commands. |
+| `internal/web` | Webhook, maintenance API, metrics. |
+| `internal/alertmanager`, `internal/store`, `internal/config` | Alertmanager's API, the state file or ConfigMap, the configuration. |
 
 Issues and pull requests are welcome.
 

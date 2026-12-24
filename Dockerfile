@@ -1,14 +1,19 @@
-# Pinned to the multi-arch index digest; Dependabot keeps it current. CI tests on the same Python minor version.
-FROM python:3.15-alpine@sha256:2699b90f4d562a22e2dd076c82f964032f64814204bff36d271a54ba4cc2c7e2
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
-RUN adduser -D -u 10001 bot
-COPY requirements.txt /app/
-RUN pip install --no-cache-dir --root-user-action=ignore -r /app/requirements.txt
-COPY incident_bot /app/incident_bot
-RUN printf '#!/bin/sh\nexec python -m incident_bot "$@"\n' > /usr/local/bin/incident-bot && chmod 755 /usr/local/bin/incident-bot
+# Pinned to the multi-arch index digest; Dependabot keeps it current. Cross-compiles, so no emulation is needed.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG TARGETOS TARGETARCH VERSION=dev
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/incident-bot . && mkdir /out/data
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/incident-bot /usr/bin/incident-bot
+COPY --from=build --chown=10001:10001 /out/data /data
+ENV PATH=/usr/bin
 WORKDIR /data
-RUN chown bot /data
-USER 10001
+USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["incident-bot"]
-CMD ["run"]
