@@ -1,0 +1,36 @@
+# Everything except the secrets (DISCORD_TOKEN and API_TOKEN come from the environment).
+discord:
+  guild_id: 100000000000000001        # your server
+  channel_id: 100000000000000002      # where incidents are posted
+  allowed_users: [100000000000000003] # who may press buttons and use commands; also mentioned for critical alerts
+
+alertmanager:
+  url: http://alertmanager:9093
+
+# An area is the last part of the webhook URL: http://incident-bot:8080/alerts/<area>. Alerts of one area belong
+# together. Areas not listed here work too, their title is then the name itself.
+areas:
+  network: { title: Network, url: https://grafana.example.com/d/network }
+  storage: { title: Storage }
+  cluster: { title: Cluster }
+
+correlation:
+  window: 10m               # a new alert joins an open incident of its area if the last one joined less than this ago
+  causes:                   # while this alert fires, new alerts of these areas join its incident, however late
+    - alert: KubeNodeNotReady
+      areas: [cluster, storage]
+  standalone:               # alerts with one of these labels get their own incident and never attract others
+    notify: daily
+  # Labels that change without the problem changing. Not used to recognise an alert, and left out of silences.
+  # volatile_labels: [pod, instance, container, endpoint, uid, prometheus, replica, service, job]
+
+reminders:                  # "still open" in the thread, until someone acknowledges
+  critical: 4h
+  warning: 1d
+
+silences: { max: 7d }       # longest silence, also for "until resolved"
+maintenance: { max: 4h }
+
+state:
+  file: state.json          # or, in Kubernetes without a volume:
+  # configmap: incident-bot-state

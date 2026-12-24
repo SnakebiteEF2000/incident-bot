@@ -1,0 +1,138 @@
+# incident-bot
+
+[![build](https://github.com/SnakebiteEF2000/incident-bot/actions/workflows/build.yml/badge.svg)](https://github.com/SnakebiteEF2000/incident-bot/actions/workflows/build.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Turns [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) notifications into interactive Discord
+incidents. Made for homelabs and small setups: one person or a few, one Discord server, one small container.
+
+Alertmanager's own Discord messages pile up: every change is a new message, and a node reboot can easily cause dozens.
+incident-bot keeps **one message per incident** and edits it as things change:
+
+```
+🔴 CRITICAL Network: Internet is down (+2 more)
+Both public targets have been unreachable for 45 s.
+
+🔴 Internet is down · 3 minutes ago
+🔴 Fiber modem lost its signal · 3 minutes ago
+🟠 The website cannot be reached from outside · 1 minute ago
+✅ 1 already resolved
+
+👀 Acknowledged by you
+Dashboard
+[Silence 1 h] [Silence 4 h] [Until resolved]
+```
+
+- **Groups related alerts.** Alerts of one area that start within a few minutes are one incident. You can name causes,
+  such as "node not ready", whose side effects in other areas join the same incident.
+- **Keeps the history in a thread:** what fired, what was resolved, who acknowledged or silenced it.
+- **Buttons** to acknowledge and silence. A silence covers exactly what fires now; anything new still gets through.
+- **Maintenance mode,** from Discord or from a script. It silences warnings only, and always ends by itself.
+- **Mentions you only when it matters:** when something critical starts, and as a reminder until you acknowledge it.
+
+## How it works
+
+```
+Prometheus / vmalert ──> Alertmanager ──webhook──> incident-bot ──> Discord
+                              ^                         │
+                              └──────── silences ───────┘
+```
+
+Alertmanager stays in charge of routing, inhibition and silences. The bot only needs outbound access to Discord:
+no public URL, no open port to the internet, and none of Discord's privileged intents (it cannot read your messages).
+
+## Set it up
+
+### 1. Create the Discord bot
+
+1. In the [Discord developer portal](https://discord.com/developers/applications), create an application. Under
+   *Installation*, set the install link to *None*. Under *Bot*, turn off *Public Bot*, then reset and copy the token.
+2. Under *OAuth2 → URL Generator*, choose the scopes `bot` and `applications.commands`, and the permissions View
+   Channels, Send Messages, Send Messages in Threads, Create Public Threads, Embed Links and Read
+   Message History. Open the URL to add the bot to your server.
+3. Turn on *Developer Mode* in Discord's settings. Right-click your server, the channel and yourself to copy the IDs.
+
+### 2. Run it
+
+Copy [`examples/config.yaml`](examples/config.yaml) to `config.yaml` and fill in your IDs. Then, with Docker:
+
+```sh
+docker run -d --name incident-bot -p 8080:8080 \
+  -e CONFIG=/config.yaml -e DISCORD_TOKEN -e API_TOKEN \
+  -v "$PWD/config.yaml:/config.yaml:ro" -v incident-bot:/data \
+  ghcr.io/snakebiteef2000/incident-bot:0.1.0
+```
+
+`API_TOKEN` is any long random string (`openssl rand -hex 32`). Alertmanager and your scripts must send it.
+For Kubernetes, see [`examples/kubernetes.yaml`](examples/kubernetes.yaml). There the state fits in a ConfigMap, so
+the bot needs no volume and keeps working when your storage is the incident.
+
+### 3. Point Alertmanager to it
+
+Add one webhook receiver per area; the area is the last part of the URL: `http://incident-bot:8080/alerts/network`.
+[`examples/alertmanager.yaml`](examples/alertmanager.yaml) is a complete example.
+
+> [!IMPORTANT]
+> Keep a second way for critical alerts that does not depend on this bot. The example sends them directly to a Discord
+> webhook as well, along with an alert for the bot being down.
+
+## Use it
+
+| In Discord | What it does |
+|---|---|
+| **Acknowledge** | Stops the reminders. A new critical alert in the incident starts them again. |
+| **Silence 1 h / 4 h / Until resolved** | Silences the alerts that fire now. |
+| **Unsilence** | Removes that silence. |
+| `/incidents` | Lists the open incidents. |
+| `/silence alert length [reason]` | Silences an alert by name, for example for `2h` or `3d`. |
+| `/unsilence [silence]` | Lists the silences made with the bot, or removes one. |
+| `/maintenance start length [reason]` | Silences all warnings. Critical alerts still arrive. |
+| `/maintenance end` | Ends it early. |
+
+From a script, for example around an upgrade:
+
+```sh
+kubectl exec deploy/incident-bot -- incident-bot maintenance start 2h "cluster upgrade"
+kubectl exec deploy/incident-bot -- incident-bot maintenance end
+```
+
+or `POST /maintenance/start` with `{"length": "2h", "reason": "cluster upgrade"}` and the header
+`Authorization: Bearer <API_TOKEN>`.
+
+## Good to know
+
+- **Access:** only the users in `allowed_users`, and only in your server, can press buttons or use commands.
+- **Restarts:** incidents, silences and buttons survive a restart of the bot. If Alertmanager loses its silences on a
+  restart, the bot creates them again.
+- **Discord outages:** changes are kept and posted later.
+- **"Until resolved"** is a short silence that the bot renews. If the bot dies, it runs out within 4 hours.
+- **Severities:** `critical` is treated as critical, everything else as a warning.
+- **One instance only.** Two would post everything twice.
+
+`GET /metrics` serves Prometheus metrics. To notice a dead bot:
+
+```yaml
+- alert: IncidentBotDown
+  expr: absent(incident_bot_discord_connected == 1)
+  for: 5m
+  labels: { severity: warning }
+  annotations: { summary: incident-bot is down or not connected to Discord }
+```
+
+## Development
+
+Python 3.12 or later. The incident logic (`incidents.py`) knows nothing about Discord or HTTP, and all actions go
+through `service.py`, so nearly everything can be tested without a network.
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install -e . ruff
+python -m unittest
+ruff check . && ruff format --check .
+```
+
+Issues and pull requests are welcome.
+
+## License
+
+[MIT](LICENSE)

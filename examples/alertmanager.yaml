@@ -1,0 +1,30 @@
+# The parts of an Alertmanager configuration that matter for incident-bot.
+route:
+  receiver: cluster                 # the area for everything that matches nothing below
+  group_by: [severity]
+  group_wait: 30s
+  group_interval: 2m                # the bot edits its message, so short intervals do not cause noise
+  repeat_interval: 12h
+  routes:
+    # A way around the bot for what must never get lost: critical alerts, and the bot itself being down.
+    - receiver: direct
+      matchers: ['severity="critical"']
+      continue: true
+    - receiver: direct
+      matchers: ['alertname="IncidentBotDown"']
+    - receiver: network
+      matchers: ['alertname=~"InternetDown|Switch.*|Link.*"']
+
+receivers:
+  - name: network                   # one receiver per area; the area is the last part of the URL
+    webhook_configs:
+      - url: http://incident-bot:8080/alerts/network
+        http_config: &auth
+          authorization: { credentials_file: /etc/alertmanager/secrets/incident-bot/API_TOKEN }
+  - name: cluster
+    webhook_configs:
+      - url: http://incident-bot:8080/alerts/cluster
+        http_config: *auth
+  - name: direct
+    discord_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/discord-webhook/url
